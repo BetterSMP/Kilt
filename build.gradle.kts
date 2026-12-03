@@ -7,7 +7,7 @@ plugins {
     id ("org.ajoberstar.grgit") version "5.0.0" apply false
 }
 
-version = "${property("mod_version")}+mc${property("minecraft_version")}${getVersionMetadata()}"
+version = "${createVersion()}${getVersionMetadata()}"
 group = property("maven_group")!!
 base {
     archivesName.set(property("archives_base_name")!! as String)
@@ -449,12 +449,64 @@ java {
     withSourcesJar()
 }
 
+fun isRelease(): Boolean {
+    return rootProject.hasProperty("build.release")
+}
+
+// Versioning format:
+// X.Y.Z
+// X - Minecraft minor version increment
+// Y - Minecraft patch version increment
+// Z - Kilt version increment, based on the last tag
+fun createVersion(): String {
+    val mcVersionComps = (rootProject.property("minecraft_version") as String).split(".")
+    val mcVersion = "${mcVersionComps[1]}.${mcVersionComps[2]}"
+
+    val grgit = Grgit.open(mutableMapOf<String, Any?>(
+        "dir" to File("$projectDir")
+    ))
+
+    var increment = 0
+    var shouldBump = false
+    for (tag in grgit.tag.list()) {
+        val components = tag.name.removePrefix("v").split(".").map { it.toInt() }
+
+        // Check if the tag is actually for this MC version
+        if (components.getOrNull(0) != mcVersionComps.getOrNull(1)?.toIntOrNull() || components.getOrNull(1) != mcVersionComps.getOrNull(2)?.toIntOrNull())
+            continue
+
+        shouldBump = true
+
+        // Select the highest increment available.
+        if (components.getOrElse(2) { 0 } > increment) {
+            increment = components[2]
+        }
+    }
+
+    // Bump the version accordingly
+    if (shouldBump && !isRelease())
+        increment += 1
+
+    val version = "$mcVersion.$increment"
+
+    if (isRelease() && System.getenv("GITHUB_TAG") != null) {
+        val tag = System.getenv("GITHUB_TAG")
+        if (tag.lowercase().removePrefix("v") != version)
+            throw IllegalStateException("The tag created doesn't match the increment version! Are you incrementing it correctly? ($version != ${tag.lowercase().removePrefix("v")})")
+    }
+
+    return version
+}
+
 fun getVersionMetadata(): String {
+    if (isRelease())
+        return ""
+
     val grgit = Grgit.open(mutableMapOf<String, Any?>(
         "dir" to File("$projectDir")
     ))
     val commitHash =
         System.getenv("GITHUB_SHA") ?: grgit.head().abbreviatedId
 
-    return "+build.${commitHash.subSequence(0, 6)}${if (System.getenv("GITHUB_RUN_NUMBER") == null) "-local" else ""}"
+    return "+build.${commitHash.subSequence(0, 6)}${if (System.getenv("GITHUB_RUN_NUMBER") == null) "-local" else if (!isRelease()) "-nightly" else ""}"
 }
